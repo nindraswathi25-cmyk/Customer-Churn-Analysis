@@ -4,182 +4,104 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from pathlib import Path
+from io import BytesIO
 
-# =====================================
+# =========================================================
 # 1. PAGE CONFIGURATION
-# =====================================
-
+# =========================================================
 st.set_page_config(
     page_title="Churn Analytics Dashboard",
     page_icon="📊",
     layout="wide"
 )
 
-# =====================================
-# 2. DARK THEME STYLING
-# =====================================
-
+# =========================================================
+# 2. DARK THEME
+# =========================================================
 st.markdown("""
 <style>
-.stApp {
-    background-color: #0E1117;
-    color: #FFFFFF;
-}
-
-[data-testid="stSidebar"] {
-    background-color: #262936;
-}
-
-.block-container {
-    padding-top: 1.5rem;
-}
-
-h1, h2, h3 {
-    color: #E2E8F0;
-}
-
+.stApp { background-color: #0E1117; color: #FFFFFF; }
+[data-testid="stSidebar"] { background-color: #262936; }
+.block-container { padding-top: 1.5rem; }
+h1, h2, h3 { color: #E2E8F0; }
 [data-testid="stMetric"] {
     background-color: #1C2230;
     border: 1px solid #30394B;
     padding: 18px;
     border-radius: 12px;
 }
-
-[data-testid="stMetricLabel"] {
-    color: #CBD5E1;
-}
-
-[data-testid="stMetricValue"] {
-    color: #FFFFFF;
-}
-
+[data-testid="stMetricLabel"] { color: #CBD5E1; }
+[data-testid="stMetricValue"] { color: #FFFFFF; }
 </style>
 """, unsafe_allow_html=True)
 
-
-# =====================================
-# 3. LOAD AND PREPARE DATA
-# =====================================
-
+# =========================================================
+# 3. FILE PATHS AND DATA LOADING
+# =========================================================
 BASE_DIR = Path(__file__).resolve().parent
-
 DATA_PATH = BASE_DIR / "data" / "Telco-Customer-Churn.csv"
-
 HISTORY_PATH = BASE_DIR / "data" / "prediction_history.csv"
 
 
 @st.cache_data
-def load_data():
+def read_csv_bytes(file_bytes):
+    """Read an uploaded CSV from bytes."""
+    return pd.read_csv(BytesIO(file_bytes))
 
+
+@st.cache_data
+def load_inbuilt_data():
+    """Load the project's original Telco dataset."""
     if not DATA_PATH.exists():
         raise FileNotFoundError(
-            f"Dataset not found: {DATA_PATH}"
+            f"Dataset not found: {DATA_PATH}. "
+            "Make sure the data folder contains Telco-Customer-Churn.csv."
+        )
+    return pd.read_csv(DATA_PATH)
+
+
+def prepare_data(data):
+    """
+    Prepare any CSV without requiring Telco-specific columns.
+    Numeric-looking columns are converted to numeric values.
+    """
+    data = data.copy()
+    data.columns = data.columns.astype(str).str.strip()
+
+    # Remove completely empty rows and columns.
+    data = data.dropna(how="all").dropna(axis=1, how="all")
+
+    # Convert numeric-looking object columns when most values are numeric.
+    for column in data.select_dtypes(include=["object"]).columns:
+        cleaned = data[column].astype(str).str.strip()
+        converted = pd.to_numeric(cleaned, errors="coerce")
+        non_empty_count = cleaned.replace("", pd.NA).notna().sum()
+
+        if non_empty_count > 0:
+            numeric_ratio = converted.notna().sum() / non_empty_count
+            if numeric_ratio >= 0.80:
+                data[column] = converted
+
+    # Clean text values.
+    for column in data.select_dtypes(include=["object"]).columns:
+        data[column] = data[column].astype(str).str.strip()
+        data[column] = data[column].replace(
+            {"": "Unknown", "nan": "Unknown", "None": "Unknown"}
         )
 
-    data = pd.read_csv(DATA_PATH)
-
-    required_columns = [
-        "Churn",
-        "tenure",
-        "MonthlyCharges",
-        "TotalCharges",
-        "Contract",
-        "PaymentMethod",
-        "InternetService",
-        "PaperlessBilling",
-        "TechSupport",
-        "OnlineSecurity",
-        "OnlineBackup",
-        "DeviceProtection",
-        "SeniorCitizen",
-        "Dependents",
-        "Partner",
-        "gender"
-    ]
-
-    missing_columns = [
-        col for col in required_columns
-        if col not in data.columns
-    ]
-
-    if missing_columns:
-        raise ValueError(
-            f"Missing columns: {missing_columns}"
+    # Standard Telco churn target, when it exists.
+    if "Churn" in data.columns:
+        data["Churn"] = data["Churn"].astype(str).str.strip()
+        data["ChurnValue"] = (
+            data["Churn"].str.lower().map({"yes": 1, "no": 0})
         )
-
-    numerical_columns = [
-        "tenure",
-        "MonthlyCharges",
-        "TotalCharges"
-    ]
-
-    for col in numerical_columns:
-        data[col] = pd.to_numeric(
-            data[col].astype(str).str.strip(),
-            errors="coerce"
-        )
-
-    data[numerical_columns] = (
-        data[numerical_columns].fillna(0)
-    )
-
-    data["Churn"] = (
-        data["Churn"].astype(str).str.strip()
-    )
-
-    data["ChurnValue"] = (
-        data["Churn"] == "Yes"
-    ).astype(int)
-
-    data["TenureGroup"] = pd.cut(
-        data["tenure"],
-        bins=[-1, 12, 24, 48, 72],
-        labels=[
-            "0-12 Months",
-            "13-24 Months",
-            "25-48 Months",
-            "49-72 Months"
-        ]
-    )
-
-    data["ChargesGroup"] = pd.cut(
-        data["MonthlyCharges"],
-        bins=[-0.01, 40, 70, 100, float("inf")],
-        labels=[
-            "Low",
-            "Medium",
-            "High",
-            "Very High"
-        ]
-    )
-
-    data["SeniorCitizenGroup"] = (
-        pd.to_numeric(
-            data["SeniorCitizen"],
-            errors="coerce"
-        )
-        .map({
-            0: "Non-Senior",
-            1: "Senior Citizen"
-        })
-        .fillna("Unknown")
-    )
 
     return data
 
 
-try:
-    df = load_data()
-
-except (FileNotFoundError, ValueError) as error:
-    st.error(str(error))
-    st.stop()
-
-
-# =====================================
+# =========================================================
 # 4. SIDEBAR NAVIGATION
-# =====================================
-
+# =========================================================
 st.sidebar.title("📊 Churn Analytics")
 
 page = st.sidebar.radio(
@@ -196,212 +118,133 @@ page = st.sidebar.radio(
 
 st.sidebar.divider()
 
-
-# =====================================
-# 5. DASHBOARD DATA SOURCE
-# =====================================
-
+# =========================================================
+# 5. DATA SOURCE SELECTION
+# =========================================================
 st.sidebar.subheader("Choose Data Source")
 
 data_source = st.sidebar.radio(
     "Data Source",
-    [
-        "Inbuilt Data",
-        "Prediction History"
-    ]
+    ["Inbuilt Data", "Upload Your CSV", "Prediction History"]
 )
 
-
-def prepare_dashboard_data(data):
-
-    data = data.copy()
-
-    numeric_columns = [
-        "tenure",
-        "MonthlyCharges",
-        "TotalCharges"
-    ]
-
-    for col in numeric_columns:
-        data[col] = pd.to_numeric(
-            data[col],
-            errors="coerce"
-        ).fillna(0)
-
-    data["Churn"] = (
-        data["Churn"].astype(str).str.strip()
-    )
-
-    data["ChurnValue"] = (
-        data["Churn"] == "Yes"
-    ).astype(int)
-
-    categorical_columns = [
-        "Contract",
-        "PaymentMethod",
-        "InternetService",
-        "PaperlessBilling",
-        "TechSupport",
-        "OnlineSecurity",
-        "OnlineBackup",
-        "DeviceProtection",
-        "Dependents",
-        "Partner",
-        "gender"
-    ]
-
-    for col in categorical_columns:
-        if col not in data.columns:
-            data[col] = "Unknown"
-
-        data[col] = data[col].fillna("Unknown").astype(str)
-
-    if "SeniorCitizen" not in data.columns:
-        data["SeniorCitizen"] = 0
-
-    data["SeniorCitizen"] = pd.to_numeric(
-        data["SeniorCitizen"],
-        errors="coerce"
-    ).fillna(0)
-
-    data["TenureGroup"] = pd.cut(
-        data["tenure"],
-        bins=[-1, 12, 24, 48, 72],
-        labels=[
-            "0-12 Months",
-            "13-24 Months",
-            "25-48 Months",
-            "49-72 Months"
-        ]
-    )
-
-    data["ChargesGroup"] = pd.cut(
-        data["MonthlyCharges"],
-        bins=[-0.01, 40, 70, 100, float("inf")],
-        labels=[
-            "Low",
-            "Medium",
-            "High",
-            "Very High"
-        ]
-    )
-
-    data["SeniorCitizenGroup"] = (
-        data["SeniorCitizen"].map({
-            0: "Non-Senior",
-            1: "Senior Citizen"
-        })
-    )
-
-    return data
-
+source_df = pd.DataFrame()
+source_name = data_source
 
 if data_source == "Inbuilt Data":
+    try:
+        source_df = load_inbuilt_data()
+    except (FileNotFoundError, pd.errors.ParserError) as error:
+        st.error(str(error))
+        st.stop()
 
-    dashboard_df = prepare_dashboard_data(df)
+elif data_source == "Upload Your CSV":
+    uploaded_file = st.sidebar.file_uploader(
+        "Upload a CSV file",
+        type=["csv"],
+        help="Choose a CSV file to explore its metrics and charts."
+    )
 
-else:
-
-    if HISTORY_PATH.exists():
-
-        history_df = pd.read_csv(HISTORY_PATH)
-
-        required_history_columns = [
-            "Churn",
-            "tenure",
-            "MonthlyCharges",
-            "TotalCharges"
-        ]
-
-        if all(
-            col in history_df.columns
-            for col in required_history_columns
-        ):
-
-            dashboard_df = prepare_dashboard_data(
-                history_df
-            )
-
-        else:
-
-            st.sidebar.warning(
-                "Prediction history columns are incomplete."
-            )
-
-            dashboard_df = prepare_dashboard_data(df)
-
+    if uploaded_file is not None:
+        try:
+            source_df = read_csv_bytes(uploaded_file.getvalue())
+            source_name = uploaded_file.name
+            st.sidebar.success(f"Loaded: {uploaded_file.name}")
+        except Exception as error:
+            st.sidebar.error(f"Could not read this CSV: {error}")
+            st.stop()
     else:
+        st.info("Upload a CSV file from the sidebar to explore your own dataset.")
+        st.stop()
 
-        st.sidebar.info(
-            "Prediction history is not available yet. "
-            "Showing inbuilt data instead."
-        )
+elif data_source == "Prediction History":
+    if HISTORY_PATH.exists():
+        try:
+            source_df = pd.read_csv(HISTORY_PATH)
+        except Exception as error:
+            st.error(f"Could not read prediction history: {error}")
+            st.stop()
+    else:
+        st.info("Prediction history is not available yet.")
+        st.stop()
 
-        dashboard_df = prepare_dashboard_data(df)
+if source_df.empty:
+    st.warning("The selected dataset is empty.")
+    st.stop()
 
+dashboard_df = prepare_data(source_df)
 
-# =====================================
-# 6. SIDEBAR FILTERS
-# =====================================
-
+# =========================================================
+# 6. SIDEBAR FILTERS - DYNAMIC NUMERIC COLUMNS
+# =========================================================
 st.sidebar.subheader("Filter Options")
 
-if not dashboard_df.empty:
+numeric_columns = dashboard_df.select_dtypes(include="number").columns.tolist()
 
-    tenure_min = int(dashboard_df["tenure"].min())
-    tenure_max = int(dashboard_df["tenure"].max())
+filter_columns = st.sidebar.multiselect(
+    "Choose numeric columns to filter",
+    options=numeric_columns,
+    default=numeric_columns[:3]
+)
 
-    total_min = float(dashboard_df["TotalCharges"].min())
-    total_max = float(dashboard_df["TotalCharges"].max())
+filtered_df = dashboard_df.copy()
 
-    monthly_min = float(dashboard_df["MonthlyCharges"].min())
-    monthly_max = float(dashboard_df["MonthlyCharges"].max())
+for column in filter_columns:
+    series = pd.to_numeric(filtered_df[column], errors="coerce").dropna()
 
-    tenure_range = st.sidebar.slider(
-        "Tenure (Months)",
-        min_value=tenure_min,
-        max_value=tenure_max,
-        value=(tenure_min, tenure_max)
+    if series.empty:
+        continue
+
+    minimum = float(series.min())
+    maximum = float(series.max())
+
+    if minimum < maximum:
+        selected_range = st.sidebar.slider(
+            f"{column} range",
+            min_value=minimum,
+            max_value=maximum,
+            value=(minimum, maximum),
+            key=f"filter_{column}"
+        )
+
+        filtered_df = filtered_df[
+            pd.to_numeric(filtered_df[column], errors="coerce").between(
+                selected_range[0], selected_range[1]
+            )
+        ]
+    else:
+        st.sidebar.caption(f"{column}: all values are {minimum:g}")
+
+
+# =========================================================
+# 7. REUSABLE CHART HELPERS
+# =========================================================
+def apply_dark_layout(fig, height=360):
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="#0E1117",
+        plot_bgcolor="#0E1117",
+        font=dict(color="white"),
+        height=height,
+        margin=dict(l=15, r=15, t=55, b=15)
     )
+    return fig
 
-    total_range = st.sidebar.slider(
-        "Total Charges",
-        min_value=total_min,
-        max_value=total_max,
-        value=(total_min, total_max)
-    )
-
-    monthly_range = st.sidebar.slider(
-        "Monthly Charges",
-        min_value=monthly_min,
-        max_value=monthly_max,
-        value=(monthly_min, monthly_max)
-    )
-
-    filtered_df = dashboard_df[
-        dashboard_df["tenure"].between(*tenure_range)
-        & dashboard_df["TotalCharges"].between(*total_range)
-        & dashboard_df["MonthlyCharges"].between(*monthly_range)
-    ].copy()
-
-else:
-    filtered_df = dashboard_df.copy()
-
-
-# =====================================
-# 7. REUSABLE CHART FUNCTION
-# =====================================
 
 def churn_by_category(data, feature, title):
+    """Calculate and plot churn rate by a category."""
+    if "ChurnValue" not in data.columns or feature not in data.columns:
+        return None
 
-    chart_data = (
-        data.groupby(feature, observed=True)
-        .agg(
-            churn_rate=("ChurnValue", "mean"),
-            customers=("ChurnValue", "count")
-        )
-        .reset_index()
-    )
+    chart_data = data.dropna(subset=["ChurnValue"]).groupby(
+        feature, observed=True
+    ).agg(
+        churn_rate=("ChurnValue", "mean"),
+        customers=("ChurnValue", "count")
+    ).reset_index()
+
+    if chart_data.empty:
+        return None
 
     chart_data["churn_rate"] *= 100
 
@@ -421,580 +264,431 @@ def churn_by_category(data, feature, title):
 
     fig.update_traces(
         texttemplate="%{text:.2f}%",
-        textposition="outside"
+        textposition="outside",
+        cliponaxis=False
     )
 
-    fig.update_layout(
-        title=title,
-        template="plotly_dark",
-        paper_bgcolor="#0E1117",
-        plot_bgcolor="#0E1117",
-        font=dict(color="white"),
-        yaxis_title="Churn Rate (%)",
-        yaxis_range=[0, 100],
-        margin=dict(l=15, r=15, t=55, b=15)
-    )
+    fig.update_yaxes(range=[0, 110], title="Churn Rate (%)")
+    fig.update_layout(title=title)
 
-    return fig
+    return apply_dark_layout(fig)
 
 
 def show_churn_chart(data, feature, title):
+    fig = churn_by_category(data, feature, title)
 
-    if feature in data.columns:
-
-        fig = churn_by_category(
-            data,
-            feature,
-            title
-        )
-
-        st.plotly_chart(
-            fig,
-            use_container_width=True
-        )
+    if fig is not None:
+        st.plotly_chart(fig, use_container_width=True)
 
 
-# =====================================
+def show_numeric_distribution(data, column):
+    values = pd.to_numeric(data[column], errors="coerce").dropna()
+
+    if values.empty:
+        return
+
+    fig = px.histogram(
+        data,
+        x=column,
+        nbins=30,
+        title=f"Distribution of {column}",
+        color_discrete_sequence=["#8AB4F8"]
+    )
+
+    st.plotly_chart(
+        apply_dark_layout(fig),
+        use_container_width=True
+    )
+
+
+def show_category_distribution(data, column):
+    counts = data[column].astype(str).value_counts().head(15).reset_index()
+    counts.columns = [column, "Records"]
+
+    fig = px.bar(
+        counts,
+        x=column,
+        y="Records",
+        title=f"Records by {column} (Top 15)",
+        color_discrete_sequence=["#8AB4F8"]
+    )
+
+    st.plotly_chart(
+        apply_dark_layout(fig),
+        use_container_width=True
+    )
+
+
+# =========================================================
 # 8. HOME PAGE
-# =====================================
-
+# =========================================================
 if page == "🏠 Home":
 
     st.title("🏠 Customer Churn Analytics")
-
-    st.write(
-        "Welcome to the Customer Churn Analytics Application."
-    )
+    st.write("Welcome to the Customer Churn Analytics Application.")
 
     st.info(
-        "Select Dashboard from the sidebar to explore customer analytics."
+        "Choose a data source in the sidebar, "
+        "then open Dashboard to explore it."
     )
 
-    st.subheader("Project Overview")
+    st.subheader("Current Dataset Overview")
 
     col1, col2, col3 = st.columns(3)
 
-    col1.metric(
-        "Total Customers",
-        f"{len(df):,}"
-    )
-
-    col2.metric(
-        "Churned Customers",
-        f"{(df['Churn'] == 'Yes').sum():,}"
-    )
-
+    col1.metric("Total Records", f"{len(dashboard_df):,}")
+    col2.metric("Total Columns", f"{dashboard_df.shape[1]:,}")
     col3.metric(
-        "Retained Customers",
-        f"{(df['Churn'] == 'No').sum():,}"
+        "Missing Values",
+        f"{dashboard_df.isna().sum().sum():,}"
     )
 
+    st.caption(f"Current source: {source_name}")
 
-# =====================================
+
+# =========================================================
 # 9. DATA PAGE
-# =====================================
-
+# =========================================================
 elif page == "📁 Data":
 
     st.title("📁 Customer Dataset")
+    st.caption(f"Data source: {source_name}")
 
-    st.write(
-        f"Total Records: {len(filtered_df):,}"
-    )
+    st.write(f"**Total Records:** {len(filtered_df):,}")
+    st.write(f"**Total Columns:** {filtered_df.shape[1]:,}")
 
     st.dataframe(
         filtered_df,
         use_container_width=True
     )
 
+    csv_download = filtered_df.to_csv(index=False).encode("utf-8")
 
-# =====================================
+    st.download_button(
+        "Download displayed data as CSV",
+        data=csv_download,
+        file_name="filtered_customer_data.csv",
+        mime="text/csv"
+    )
+
+
+# =========================================================
 # 10. PREDICTION PAGE
-# =====================================
-
+# =========================================================
 elif page == "🔮 Predict":
 
     st.title("🔮 Customer Churn Prediction")
 
     st.info(
-        "The trained machine learning model will be connected here in the next phase."
+        "The trained machine learning model will be connected here "
+        "in the next phase."
     )
 
 
-# =====================================
+# =========================================================
 # 11. HISTORY PAGE
-# =====================================
-
+# =========================================================
 elif page == "🕒 History":
 
     st.title("🕒 Prediction History")
 
     if HISTORY_PATH.exists():
 
-        history_df = pd.read_csv(HISTORY_PATH)
+        try:
+            history_df = pd.read_csv(HISTORY_PATH)
 
-        st.dataframe(
-            history_df,
-            use_container_width=True
-        )
+            st.write(f"**Total History Records:** {len(history_df):,}")
+
+            st.dataframe(
+                history_df,
+                use_container_width=True
+            )
+
+        except Exception as error:
+            st.error(f"Could not read prediction history: {error}")
 
     else:
-
-        st.info(
-            "No prediction history available yet."
-        )
+        st.info("No prediction history available yet.")
 
 
-# =====================================
-# 12. DASHBOARD PAGE
-# =====================================
-
+# =========================================================
+# 12. DYNAMIC DASHBOARD
+# =========================================================
 elif page == "📊 Dashboard":
 
     if filtered_df.empty:
-
-        st.warning(
-            "No customers found for the selected filters."
-        )
-
+        st.warning("No records found for the selected filters.")
         st.stop()
-
-    # =================================
-    # DASHBOARD HEADER
-    # =================================
 
     st.title("💡 Churn Indicator Dashboard")
 
     st.caption(
-        "Customer Churn Analysis | Interactive Analytics Dashboard"
+        f"Interactive analytics dashboard | Data source: {source_name}"
     )
 
     st.divider()
 
-    # =================================
+    total_records = len(filtered_df)
+    total_columns = filtered_df.shape[1]
+    missing_values = int(filtered_df.isna().sum().sum())
+
+    # -----------------------------------------------------
     # KPI METRICS
-    # =================================
+    # -----------------------------------------------------
+    st.subheader("📌 Dataset Overview")
 
-    total_customers = len(filtered_df)
+    if "ChurnValue" in filtered_df.columns:
 
-    churned = (
-        filtered_df["Churn"] == "Yes"
-    ).sum()
+        valid_churn = filtered_df["ChurnValue"].dropna()
 
-    retained = (
-        filtered_df["Churn"] == "No"
-    ).sum()
+        churned = int((valid_churn == 1).sum())
+        retained = int((valid_churn == 0).sum())
 
-    churn_rate = (
-        (churned / total_customers) * 100
-        if total_customers > 0 else 0
-    )
-
-    total_monthly = filtered_df["MonthlyCharges"].sum()
-
-    total_charges = filtered_df["TotalCharges"].sum()
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric(
-        "Total Customers",
-        f"{total_customers:,}"
-    )
-
-    col2.metric(
-        "Churned Customers",
-        f"{churned:,}"
-    )
-
-    col3.metric(
-        "Retained Customers",
-        f"{retained:,}"
-    )
-
-    col4.metric(
-        "Churn Rate",
-        f"{churn_rate:.2f}%"
-    )
-
-    st.divider()
-
-    # =================================
-    # REVENUE SUMMARY
-    # =================================
-
-    st.subheader("💰 Revenue Summary")
-
-    col1, col2 = st.columns(2)
-
-    col1.metric(
-        "Total Monthly Charges",
-        f"${total_monthly:,.2f}"
-    )
-
-    col2.metric(
-        "Total Charges",
-        f"${total_charges:,.2f}"
-    )
-
-    st.divider()
-
-    # =================================
-    # CHURN DISTRIBUTION
-    # =================================
-
-    st.subheader("Customer Churn Distribution")
-
-    churn_counts = (
-        filtered_df["Churn"]
-        .value_counts()
-        .reset_index()
-    )
-
-    churn_counts.columns = [
-        "Churn",
-        "Customers"
-    ]
-
-    fig_pie = px.pie(
-        churn_counts,
-        names="Churn",
-        values="Customers",
-        hole=0.5,
-        color="Churn",
-        color_discrete_map={
-            "Yes": "#FF6B6B",
-            "No": "#4CAF50"
-        }
-    )
-
-    fig_pie.update_traces(
-        textinfo="label+percent",
-        textposition="inside"
-    )
-
-    fig_pie.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="#0E1117",
-        font=dict(color="white")
-    )
-
-    st.plotly_chart(
-        fig_pie,
-        use_container_width=True
-    )
-
-    st.divider()
-
-    # =================================
-    # TENURE AND GAUGE CHARTS
-    # =================================
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-
-        st.subheader("Churn Rate by Tenure")
-
-        tenure_data = (
-            filtered_df.groupby("tenure", as_index=False)
-            .agg(
-                churn_rate=("ChurnValue", "mean")
-            )
+        churn_rate = (
+            (churned / len(valid_churn)) * 100
+            if len(valid_churn)
+            else 0
         )
 
-        tenure_data["churn_rate"] *= 100
+        c1, c2, c3, c4 = st.columns(4)
 
-        fig_tenure = px.line(
-            tenure_data,
-            x="tenure",
-            y="churn_rate",
-            markers=True,
-            labels={
-                "tenure": "Tenure (Months)",
-                "churn_rate": "Churn Rate (%)"
+        c1.metric("Total Customers", f"{total_records:,}")
+        c2.metric("Churned Customers", f"{churned:,}")
+        c3.metric("Retained Customers", f"{retained:,}")
+        c4.metric("Churn Rate", f"{churn_rate:.2f}%")
+
+        st.divider()
+
+        # Customer churn distribution
+        st.subheader("Customer Churn Distribution")
+
+        churn_counts = (
+            filtered_df["Churn"].astype(str).value_counts()
+            .rename_axis("Churn")
+            .reset_index(name="Customers")
+        )
+
+        fig_pie = px.pie(
+            churn_counts,
+            names="Churn",
+            values="Customers",
+            hole=0.5,
+            color="Churn",
+            color_discrete_map={
+                "Yes": "#FF6B6B",
+                "No": "#4CAF50"
             }
         )
 
-        fig_tenure.update_traces(
-            line=dict(
-                color="#8AB4F8",
-                width=2
-            )
-        )
-
-        fig_tenure.update_layout(
-            template="plotly_dark",
-            paper_bgcolor="#0E1117",
-            plot_bgcolor="#0E1117",
-            yaxis_range=[0, 100]
+        fig_pie.update_traces(
+            textinfo="label+percent",
+            textposition="inside"
         )
 
         st.plotly_chart(
-            fig_tenure,
+            apply_dark_layout(fig_pie),
             use_container_width=True
         )
 
-    with col2:
+        # Tenure analysis, when available
+        if "tenure" in filtered_df.columns:
 
-        st.subheader("Overall Churn Rate")
+            st.subheader("Churn Rate by Tenure")
 
-        fig_gauge = go.Figure(
-            go.Indicator(
-                mode="gauge+number",
-                value=churn_rate,
-                number={
-                    "suffix": "%",
-                    "font": {
-                        "size": 38,
-                        "color": "white"
-                    }
-                },
-                gauge={
-                    "axis": {
-                        "range": [0, 100],
-                        "tickcolor": "white"
-                    },
-                    "bar": {
-                        "color": "#304FFE"
-                    },
-                    "bgcolor": "#0E1117",
-                    "steps": [
-                        {
-                            "range": [0, 60],
-                            "color": "#64748B"
-                        },
-                        {
-                            "range": [60, 100],
-                            "color": "#EF4444"
-                        }
-                    ],
-                    "threshold": {
-                        "line": {
-                            "color": "white",
-                            "width": 4
-                        },
-                        "thickness": 0.8,
-                        "value": churn_rate
-                    }
+            tenure_data = filtered_df.dropna(
+                subset=["ChurnValue"]
+            ).groupby(
+                "tenure",
+                as_index=False
+            ).agg(
+                churn_rate=("ChurnValue", "mean")
+            )
+
+            tenure_data["churn_rate"] *= 100
+
+            fig_tenure = px.line(
+                tenure_data,
+                x="tenure",
+                y="churn_rate",
+                markers=True,
+                labels={
+                    "tenure": "Tenure (Months)",
+                    "churn_rate": "Churn Rate (%)"
                 }
             )
-        )
 
-        fig_gauge.update_layout(
-            template="plotly_dark",
-            paper_bgcolor="#0E1117",
-            height=300
-        )
+            fig_tenure.update_traces(
+                line=dict(color="#8AB4F8", width=2)
+            )
 
-        st.plotly_chart(
-            fig_gauge,
-            use_container_width=True
-        )
+            fig_tenure.update_yaxes(range=[0, 100])
 
-    st.divider()
+            st.plotly_chart(
+                apply_dark_layout(fig_tenure),
+                use_container_width=True
+            )
 
-    # =================================
-    # CONTRACT AND INTERNET SERVICE
-    # =================================
+        # Revenue summary only if matching fields exist
+        revenue_columns = [
+            column
+            for column in ["MonthlyCharges", "TotalCharges"]
+            if column in filtered_df.columns
+            and pd.api.types.is_numeric_dtype(filtered_df[column])
+        ]
 
-    st.subheader("📡 Service and Contract Analysis")
+        if revenue_columns:
 
-    col1, col2 = st.columns(2)
+            st.subheader("💰 Numeric Summary")
 
-    with col1:
-        show_churn_chart(
-            filtered_df,
-            "Contract",
-            "Churn Rate by Contract"
-        )
+            metric_columns = st.columns(len(revenue_columns))
 
-    with col2:
-        show_churn_chart(
-            filtered_df,
-            "InternetService",
-            "Churn Rate by Internet Service"
-        )
+            for index, column in enumerate(revenue_columns):
 
-    col1, col2 = st.columns(2)
+                metric_columns[index].metric(
+                    f"Total {column}",
+                    f"{filtered_df[column].sum():,.2f}"
+                )
 
-    with col1:
-        show_churn_chart(
-            filtered_df,
-            "PaymentMethod",
-            "Churn Rate by Payment Method"
-        )
+        # Dynamic category churn charts
+        categorical_columns = filtered_df.select_dtypes(
+            include=["object", "category", "bool"]
+        ).columns.tolist()
 
-    with col2:
-        show_churn_chart(
-            filtered_df,
-            "TenureGroup",
-            "Churn Rate by Tenure Group"
-        )
+        categorical_columns = [
+            column
+            for column in categorical_columns
+            if column not in ["Churn"]
+            and filtered_df[column].nunique(dropna=True) <= 30
+        ]
 
-    col1, col2 = st.columns(2)
+        if categorical_columns:
 
-    with col1:
-        show_churn_chart(
-            filtered_df,
-            "ChargesGroup",
-            "Churn Rate by Monthly Charges"
-        )
+            st.divider()
+            st.subheader("📊 Churn Analysis by Available Categories")
 
-    with col2:
-        show_churn_chart(
-            filtered_df,
-            "PaperlessBilling",
-            "Churn Rate by Paperless Billing"
-        )
+            for start in range(0, len(categorical_columns), 2):
 
-    st.divider()
+                columns = st.columns(2)
 
-    # =================================
-    # CUSTOMER SERVICE ANALYSIS
-    # =================================
+                for offset, column in enumerate(
+                    categorical_columns[start:start + 2]
+                ):
 
-    st.subheader("🛠️ Customer Service Analysis")
+                    with columns[offset]:
 
-    col1, col2 = st.columns(2)
-
-    with col1:
-        show_churn_chart(
-            filtered_df,
-            "TechSupport",
-            "Churn Rate by Tech Support"
-        )
-
-    with col2:
-        show_churn_chart(
-            filtered_df,
-            "OnlineSecurity",
-            "Churn Rate by Online Security"
-        )
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        show_churn_chart(
-            filtered_df,
-            "OnlineBackup",
-            "Churn Rate by Online Backup"
-        )
-
-    with col2:
-        show_churn_chart(
-            filtered_df,
-            "DeviceProtection",
-            "Churn Rate by Device Protection"
-        )
-
-    st.divider()
-
-    # =================================
-    # CUSTOMER DEMOGRAPHIC ANALYSIS
-    # =================================
-
-    st.subheader("👥 Customer Demographic Analysis")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        show_churn_chart(
-            filtered_df,
-            "SeniorCitizenGroup",
-            "Churn Rate by Senior Citizen"
-        )
-
-    with col2:
-        show_churn_chart(
-            filtered_df,
-            "Dependents",
-            "Churn Rate by Dependents"
-        )
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        show_churn_chart(
-            filtered_df,
-            "Partner",
-            "Churn Rate by Partner"
-        )
-
-    with col2:
-        show_churn_chart(
-            filtered_df,
-            "gender",
-            "Churn Rate by Gender"
-        )
-
-    st.divider()
-
-    # =================================
-    # DYNAMIC BUSINESS INSIGHTS
-    # =================================
-
-    st.subheader("💡 Business Insights")
-
-    st.write(
-        f"**Total Customers:** {total_customers:,}"
-    )
-
-    st.write(
-        f"**Churned Customers:** {churned:,}"
-    )
-
-    st.write(
-        f"**Retained Customers:** {retained:,}"
-    )
-
-    st.write(
-        f"**Current Churn Rate:** {churn_rate:.2f}%"
-    )
-
-    contract_insights = (
-        filtered_df.groupby("Contract", observed=True)
-        ["ChurnValue"].mean() * 100
-    )
-
-    if not contract_insights.empty:
-
-        highest_contract = contract_insights.idxmax()
-
-        st.write(
-            f"**Highest Churn Contract:** {highest_contract} "
-            f"({contract_insights.max():.2f}%)"
-        )
-
-    internet_insights = (
-        filtered_df.groupby("InternetService", observed=True)
-        ["ChurnValue"].mean() * 100
-    )
-
-    if not internet_insights.empty:
-
-        highest_internet = internet_insights.idxmax()
-
-        st.write(
-            f"**Highest Churn Internet Service:** "
-            f"{highest_internet} "
-            f"({internet_insights.max():.2f}%)"
-        )
-
-    if churn_rate >= 30:
-
-        st.warning(
-            "Customer churn is relatively high. "
-            "Review retention strategies."
-        )
+                        show_churn_chart(
+                            filtered_df,
+                            column,
+                            f"Churn Rate by {column}"
+                        )
 
     else:
 
-        st.success(
-            "Customer churn is below 30% in the selected data."
+        # General-purpose dashboard for CSVs without a Churn target.
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric("Total Records", f"{total_records:,}")
+        c2.metric("Total Columns", f"{total_columns:,}")
+        c3.metric("Missing Values", f"{missing_values:,}")
+
+        st.info(
+            "No 'Churn' column was detected. Showing general dataset "
+            "metrics and distributions instead of churn-specific analysis."
         )
 
-    st.caption(
-        "Customer Churn Dashboard | "
-        "Built using Python, Pandas, Plotly and Streamlit"
-    )
+        if numeric_columns:
 
+            st.divider()
+            st.subheader("📈 Numeric Column Distributions")
+
+            selected_numeric = st.multiselect(
+                "Choose numeric columns to visualize",
+                options=filtered_df.select_dtypes(
+                    include="number"
+                ).columns.tolist(),
+                default=filtered_df.select_dtypes(
+                    include="number"
+                ).columns.tolist()[:4]
+            )
+
+            for start in range(0, len(selected_numeric), 2):
+
+                columns = st.columns(2)
+
+                for offset, column in enumerate(
+                    selected_numeric[start:start + 2]
+                ):
+
+                    with columns[offset]:
+                        show_numeric_distribution(filtered_df, column)
+
+        categorical_columns = filtered_df.select_dtypes(
+            include=["object", "category", "bool"]
+        ).columns.tolist()
+
+        categorical_columns = [
+            column
+            for column in categorical_columns
+            if filtered_df[column].nunique(dropna=True) <= 50
+        ]
+
+        if categorical_columns:
+
+            st.divider()
+            st.subheader("📊 Categorical Column Distributions")
+
+            selected_categories = st.multiselect(
+                "Choose categorical columns to visualize",
+                options=categorical_columns,
+                default=categorical_columns[:4]
+            )
+
+            for start in range(0, len(selected_categories), 2):
+
+                columns = st.columns(2)
+
+                for offset, column in enumerate(
+                    selected_categories[start:start + 2]
+                ):
+
+                    with columns[offset]:
+                        show_category_distribution(filtered_df, column)
+
+    # -----------------------------------------------------
+    # BUSINESS INSIGHTS
+    # -----------------------------------------------------
+    st.divider()
+    st.subheader("💡 Dataset Insights")
+
+    st.write(f"**Records in current view:** {total_records:,}")
+    st.write(f"**Columns available:** {total_columns:,}")
+    st.write(f"**Missing values in current view:** {missing_values:,}")
+
+    if "ChurnValue" in filtered_df.columns:
+
+        valid_churn = filtered_df["ChurnValue"].dropna()
+
+        if not valid_churn.empty:
+
+            insight_rate = valid_churn.mean() * 100
+
+            st.write(f"**Current churn rate:** {insight_rate:.2f}%")
+
+            if insight_rate >= 30:
+
+                st.warning(
+                    "Churn is 30% or higher in the selected data. "
+                    "Review customer retention opportunities."
+                )
+
+            else:
+
+                st.success(
+                    "Churn is below 30% in the selected data."
+                )
+
+    st.caption(
+        "Customer Churn Dashboard | Built using Python, Pandas, "
+        "Plotly and Streamlit"
+    )
+    
