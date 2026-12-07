@@ -5,6 +5,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 from pathlib import Path
 from io import BytesIO
+import joblib
+from datetime import datetime
 
 # =========================================================
 # 1. PAGE CONFIGURATION
@@ -39,6 +41,7 @@ h1, h2, h3 { color: #E2E8F0; }
 # 3. FILE PATHS AND DATA LOADING
 # =========================================================
 BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = BASE_DIR / "churn_model.joblib"
 DATA_PATH = BASE_DIR / "data" / "Telco-Customer-Churn.csv"
 HISTORY_PATH = BASE_DIR / "data" / "prediction_history.csv"
 
@@ -58,6 +61,16 @@ def load_inbuilt_data():
             "Make sure the data folder contains Telco-Customer-Churn.csv."
         )
     return pd.read_csv(DATA_PATH)
+
+@st.cache_resource
+def load_model_bundle():
+
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"Trained model not found: {MODEL_PATH}"
+        )
+
+    return joblib.load(MODEL_PATH)
 
 
 def prepare_data(data):
@@ -372,6 +385,7 @@ elif page == "📁 Data":
     )
 
 
+
 # =========================================================
 # 10. PREDICTION PAGE
 # =========================================================
@@ -379,10 +393,260 @@ elif page == "🔮 Predict":
 
     st.title("🔮 Customer Churn Prediction")
 
-    st.info(
-        "The trained machine learning model will be connected here "
-        "in the next phase."
+    st.write(
+        "Enter customer details below to predict "
+        "whether the customer is likely to leave."
     )
+
+    # -----------------------------------------------------
+    # LOAD TRAINED MODEL
+    # -----------------------------------------------------
+
+    try:
+        model_bundle = load_model_bundle()
+
+        model = model_bundle["model"]
+        threshold = model_bundle["threshold"]
+        feature_columns = model_bundle["feature_columns"]
+
+    except Exception as error:
+        st.error(f"Could not load trained model: {error}")
+        st.stop()
+
+    # -----------------------------------------------------
+    # LOAD REFERENCE DATA FOR INPUT OPTIONS
+    # -----------------------------------------------------
+
+    reference_df = load_inbuilt_data().copy()
+
+    reference_df["TotalCharges"] = pd.to_numeric(
+        reference_df["TotalCharges"],
+        errors="coerce"
+    )
+
+    missing_features = [
+    column for column in feature_columns
+    if column not in reference_df.columns
+    ]
+
+    if missing_features:
+        st.error(f"Missing input features: {missing_features}")
+        st.stop()
+
+    reference_df = reference_df.dropna(
+    subset=feature_columns
+    )
+
+    if missing_features:
+        st.error(f"Missing input features: {missing_features}")
+        st.stop()
+
+    st.success("Trained Random Forest model loaded successfully!")
+
+    st.info(
+        f"Selected classification threshold: {threshold}"
+    )
+
+    # -----------------------------------------------------
+    # CUSTOMER INPUT FORM
+    # -----------------------------------------------------
+
+    st.subheader("👤 Customer Information")
+
+    customer_input = {}
+
+    with st.form("customer_prediction_form"):
+
+        input_columns = st.columns(2)
+
+        for index, column in enumerate(feature_columns):
+
+            with input_columns[index % 2]:
+
+                if pd.api.types.is_numeric_dtype(
+                    reference_df[column]
+                ):
+
+                    minimum = float(reference_df[column].min())
+                    maximum = float(reference_df[column].max())
+                    median = float(reference_df[column].median())
+
+                    is_integer = (
+                        reference_df[column].dropna()
+                        .mod(1).eq(0).all()
+                    )
+
+                    if is_integer:
+
+                        customer_input[column] = st.number_input(
+                            column,
+                            min_value=int(minimum),
+                            max_value=int(maximum),
+                            value=int(round(median)),
+                            step=1,
+                            key=f"predict_{column}"
+                        )
+
+                    else:
+
+                        customer_input[column] = st.number_input(
+                            column,
+                            min_value=minimum,
+                            max_value=maximum,
+                            value=median,
+                            step=0.01,
+                            format="%.2f",
+                            key=f"predict_{column}"
+                        )
+
+                else:
+
+                    options = (
+                        reference_df[column]
+                        .dropna()
+                        .unique()
+                        .tolist()
+                    )
+
+                    mode_values = reference_df[column].mode()
+
+                    default_value = (
+                        mode_values.iloc[0]
+                        if not mode_values.empty
+                        else options[0]
+                    )
+
+                    default_index = options.index(default_value)
+
+                    customer_input[column] = st.selectbox(
+                        column,
+                        options=options,
+                        index=default_index,
+                        key=f"predict_{column}"
+                    )
+
+        st.divider()
+
+        submitted = st.form_submit_button(
+            "🔮 Predict Customer Churn",
+            use_container_width=True
+        )
+
+    # -----------------------------------------------------
+    # MAKE PREDICTION
+    # -----------------------------------------------------
+
+    if submitted:
+
+        input_df = pd.DataFrame(
+            [customer_input],
+            columns=feature_columns
+        )
+
+        try:
+
+            churn_probability = model.predict_proba(
+                input_df
+            )[0][1]
+
+            prediction = int(
+                churn_probability >= threshold
+            )
+
+            # -------------------------------------------------
+            # DISPLAY RESULTS
+            # -------------------------------------------------
+
+            st.divider()
+            st.subheader("📊 Prediction Results")
+
+            result_col1, result_col2 = st.columns(2)
+
+            result_col1.metric(
+                "Churn Probability",
+                f"{churn_probability * 100:.2f}%"
+            )
+
+            result_col2.metric(
+                "Selected Threshold",
+                f"{threshold:.2f}"
+            )
+
+            st.progress(float(churn_probability))
+
+            if prediction == 1:
+
+                st.error(
+                    "⚠️ High Churn Risk: Customer is predicted to churn."
+                )
+
+                st.write(
+                    "Business Recommendation: Consider customer "
+                    "retention strategies and personalized offers."
+                )
+
+            else:
+
+                st.success(
+                    "✅ Low Churn Risk: Customer is predicted to stay."
+                )
+
+                st.write(
+                    "Business Recommendation: Continue providing "
+                    "good customer service and engagement."
+                )
+
+            # -------------------------------------------------
+            # SAVE PREDICTION HISTORY
+            # -------------------------------------------------
+
+            history_record = customer_input.copy()
+
+            history_record.update({
+                "Prediction_Date": datetime.now().strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "Churn_Probability": round(
+                    float(churn_probability), 4
+                ),
+                "Threshold": threshold,
+                "Prediction": (
+                    "Yes" if prediction == 1 else "No"
+                )
+            })
+
+            new_history = pd.DataFrame(
+                [history_record]
+            )
+
+            HISTORY_PATH.parent.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            if HISTORY_PATH.exists():
+
+                old_history = pd.read_csv(HISTORY_PATH)
+
+                new_history = pd.concat(
+                    [old_history, new_history],
+                    ignore_index=True
+                )
+
+            new_history.to_csv(
+                HISTORY_PATH,
+                index=False
+            )
+
+            st.success(
+                "Prediction saved successfully in History!"
+            )
+
+        except Exception as error:
+
+            st.error(
+                f"Prediction failed: {error}"
+            )
 
 
 # =========================================================
@@ -393,6 +657,7 @@ elif page == "🕒 History":
     st.title("🕒 Prediction History")
 
     if HISTORY_PATH.exists():
+        MODEL_PATH = BASE_DIR / "churn_model.joblib"
 
         try:
             history_df = pd.read_csv(HISTORY_PATH)
